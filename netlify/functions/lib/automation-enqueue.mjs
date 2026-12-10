@@ -1,5 +1,6 @@
 import { toAutomationCommand } from './automation-event-adapter.mjs';
 import { crmDatabaseConfig } from './crm-database.mjs';
+import { resolveNextDaySatisfaction } from './followup-schedule.mjs';
 
 function config() {
   const { url: base, key } = crmDatabaseConfig(process.env);
@@ -65,6 +66,10 @@ async function verifiedExperienceCommand(command, data, base, key) {
   const serviceName = String(
     attendance.serviceName || attendance.service || attendance.type || attendance.procedure || attendance.modality || 'Atendimento'
   ).trim().slice(0, 200) || 'Atendimento';
+  const completedAt = attendance.completedAt || null;
+  const scheduledAt = completedAt
+    ? resolveNextDaySatisfaction(completedAt).toISOString()
+    : command.scheduled_at;
 
   const experienceId = await rpc(base, key, 'register_customer_experience_request', {
     p_source_type: 'attendance',
@@ -89,6 +94,7 @@ async function verifiedExperienceCommand(command, data, base, key) {
     source_type: 'customer_experience',
     source_id: experienceId,
     recipient_phone: phone,
+    scheduled_at: scheduledAt,
     payload: {
       ...command.payload,
       experience_id: experienceId,

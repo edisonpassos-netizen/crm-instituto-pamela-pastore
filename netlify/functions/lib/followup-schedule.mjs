@@ -82,3 +82,16 @@ export function validFollowUpTime(value) {
   const time = String(value || '').trim();
   return !time || TIME_RE.test(time);
 }
+
+export function resolveNextDaySatisfaction(completedAt) {
+  const completion = new Date(completedAt);
+  if (!Number.isFinite(completion.getTime())) throw new Error('Data de conclusão inválida.');
+  const parts = Object.fromEntries(
+    formatterFor(DEFAULT_BUSINESS_TIME_ZONE).formatToParts(completion)
+      .filter(part => ['year', 'month', 'day'].includes(part.type))
+      .map(part => [part.type, Number(part.value)])
+  );
+  const day = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1));
+  if (day.getUTCDay() === 0) day.setUTCDate(day.getUTCDate() + 1);
+  return zonedDateTimeToUtc(day.toISOString().slice(0, 10), '09:00');
+}
