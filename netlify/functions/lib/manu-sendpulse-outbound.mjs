@@ -28,7 +28,7 @@ function checkSendHours(now) {
   const parts = brasilia.formatToParts(now);
   const weekday = parts.find(part => part.type === 'weekday').value;
   const hour = Number(parts.find(part => part.type === 'hour').value);
-  if (weekday === 'Sun' || hour < 9 || hour >= 19) reject('SendPulse: fora do hor�rio de follow-up.');
+  if (weekday === 'Sun' || hour < 9 || hour >= 19) reject('SendPulse: fora do horário de follow-up.');
 }
 
 export async function sendManuFollowup(job, env = process.env, fetchImpl = fetch) {
@@ -37,12 +37,12 @@ export async function sendManuFollowup(job, env = process.env, fetchImpl = fetch
   const botId = env.MANU_FOLLOWUP_4292_BOT_ID || '';
   if (env.MANU_SENDPULSE_OUTBOUND_ENABLED !== 'true' || !idPattern.test(botId) ||
       !/^sp_apikey_[A-Za-z0-9_-]+$/.test(apiKey)) {
-    reject('SendPulse: envio oficial da Manu n�o configurado.');
+    reject('SendPulse: envio oficial da Manu não configurado.');
   }
   if (!idPattern.test(payload.sendpulse_contact_id || '') || !idPattern.test(payload.latest_inbound_id || '') ||
       payload.complaint_state !== 'clear' || payload.opt_out_state !== 'clear' ||
       payload.automation_overlap !== 'clear') {
-    reject('SendPulse: elegibilidade atual n�o comprovada.');
+    reject('SendPulse: elegibilidade atual não comprovada.');
   }
 
   async function sendPulse(path, { params, body } = {}) {
@@ -64,20 +64,20 @@ export async function sendManuFollowup(job, env = process.env, fetchImpl = fetch
   if (template) {
     if (typeof template.name !== 'string' || !templateNamePattern.test(template.name) ||
         template.language?.code !== 'pt_BR' || !['UTILITY', 'MARKETING'].includes(payload.template_category)) {
-      reject('SendPulse: modelo do 4292 n�o identificado.');
+      reject('SendPulse: modelo do 4292 não identificado.');
     }
     if (payload.template_category === 'MARKETING' && payload.marketing_opt_in !== true) {
-      reject('SendPulse: autoriza��o de marketing ausente.');
+      reject('SendPulse: autorização de marketing ausente.');
     }
     const approved = await sendPulse('templates', { params: { bot_id: botId, name: template.name, locale: 'pt_BR', status: 'APPROVED' } });
     if (!Array.isArray(approved) || !approved.some(item => item.bot_id === botId &&
         item.name === template.name && item.language === 'pt_BR' &&
         item.status === 'APPROVED' && item.category === payload.template_category)) {
-      reject('SendPulse: modelo aprovado n�o encontrado no 4292.');
+      reject('SendPulse: modelo aprovado não encontrado no 4292.');
     }
   } else if (typeof payload.followup_text !== 'string' || !payload.followup_text.trim() ||
       Array.from(payload.followup_text).length > 1024) {
-    reject('SendPulse: texto de follow-up inv�lido.');
+    reject('SendPulse: texto de follow-up inválido.');
   }
 
   const facts = await readManuSendPulseFacts({ contactId: payload.sendpulse_contact_id, botId, apiKey, fetchImpl });
