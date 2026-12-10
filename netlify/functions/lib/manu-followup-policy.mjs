@@ -1,4 +1,5 @@
 const hour = 60 * 60 * 1000;
+const reviewToleranceMs = 60 * 1000;
 const brasilia = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'America/Sao_Paulo',
   weekday: 'short',
@@ -51,9 +52,12 @@ export function evaluateFollowup(snapshot, now, cutoff) {
   }
   if (snapshot.permissionState === 'opted_out') return result('blocked', 'opted_out');
   if (snapshot.conversationState === 'refused') return result('blocked', 'refused');
-  const answered = instant(snapshot.studioReplyAt);
   if (snapshot.replyStatus === 'pending') return result('blocked', 'first_reply_pending');
-  if (!(answered >= received && answered <= now) || snapshot.replyStatus !== 'confirmed') {
+  if (now >= reviewAt && (!inFollowupHours(now) || now >= reviewAt + reviewToleranceMs)) {
+    return result('blocked', 'review_missed');
+  }
+  const answered = instant(snapshot.studioReplyAt);
+  if (!(answered >= received && answered <= Math.min(now, reviewAt)) || snapshot.replyStatus !== 'confirmed') {
     return result('blocked', 'studio_reply_unverified');
   }
 
@@ -70,8 +74,6 @@ export function evaluateFollowup(snapshot, now, cutoff) {
   for (const [field, [required, reason]] of Object.entries(checks)) {
     if (snapshot[field] !== required) return result('blocked', reason);
   }
-  const next = now <= reviewAt ? reviewAt : openingAtOrAfter(now);
-  if (next >= expires) return result('blocked', 'window_expired');
-  if (next > now) return result('waiting', 'review_required', next);
+  if (now < reviewAt) return result('waiting', 'review_required', reviewAt);
   return result('recorded', 'eligible_without_send');
 }

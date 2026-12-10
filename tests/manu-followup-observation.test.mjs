@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import handler from '../netlify/functions/manu-followup-observation.mjs';
 import { evaluateFollowup, followupStages } from '../netlify/functions/lib/manu-followup-policy.mjs';
+import { readManuSendPulseFacts } from '../netlify/functions/lib/manu-sendpulse-facts.mjs';
 
 const time = Date.parse;
 const start = '2026-12-10T12:00:00Z';
@@ -58,6 +59,16 @@ test('excludes historic and unverified paid sources and blocks each ineligible s
   for (const stage of ['6h', '24h', '48h', 'monthly']) assert.equal(followupStages[stage].mode, 'disabled');
 });
 
+test('does not reschedule a review missed during business hours', () => {
+  const evening = { ...snapshot, inboundAt: '2026-12-10T18:00:00Z', studioReplyAt: '2026-12-10T18:20:00Z' };
+  const late = evaluateFollowup(evening, time('2026-12-10T23:00:00Z'), cutoff);
+  assert.equal(late.reason, 'review_missed');
+  assert.equal(late.nextReviewAt, null);
+  assert.equal(evaluateFollowup(evening, time('2026-12-10T21:00:59Z'), cutoff).status, 'recorded');
+  assert.equal(evaluateFollowup(evening, time('2026-12-10T21:01:00Z'), cutoff).reason, 'review_missed');
+  assert.equal(evaluateFollowup({ ...evening, replyStatus: 'pending' }, time('2026-12-10T21:01:00Z'), cutoff).reason, 'first_reply_pending');
+});
+
 test('receiver fails closed, accepts only signed channel snapshots and writes minimum data', async t => {
   t.mock.method(Date, 'now', () => time('2026-12-10T15:00:00Z'));
   const settings = {
@@ -81,7 +92,7 @@ test('receiver fails closed, accepts only signed channel snapshots and writes mi
   const writes = [];
   let applied = true;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.match(url, /\/rest\/v1\/rpc\/record_manu_followup_observation$/);
+    assert.match(url, /\/rest\/v1\/rpc\/record_manu_followup_snapshot$/);
     writes.push(JSON.parse(options.body));
     return Response.json(applied);
   });
@@ -101,7 +112,7 @@ test('receiver fails closed, accepts only signed channel snapshots and writes mi
   const event = { ...snapshot, text: 'synthetic message', phone: 'synthetic phone' };
   assert.deepEqual(await (await handler(request(event))).json(), { status: 'recorded' });
   assert.deepEqual(Object.keys(writes[0]).sort(), [
-    'p_contact_key', 'p_disposition', 'p_job_key', 'p_observed_at', 'p_reason', 'p_received_at', 'p_review_at'
+    'p_contact_key', 'p_conversation_key', 'p_disposition', 'p_job_key', 'p_observed_at', 'p_reason', 'p_received_at', 'p_review_at'
   ]);
   assert.match(writes[0].p_job_key, /^[0-9a-f]{64}$/);
   applied = false;
@@ -110,4 +121,35 @@ test('receiver fails closed, accepts only signed channel snapshots and writes mi
   process.env.MANU_FOLLOWUP_3H_MODE = 'off';
   assert.equal((await handler(request(snapshot))).status, 503);
   assert.equal(writes.length, 2);
+});
+
+test('SendPulse reader is read-only, verifies scope and treats ambiguous human status as unknown', async () => {
+  const botId = 'a'.repeat(24);
+  const contactId = 'b'.repeat(24);
+  const contact = { id: contactId, bot_id: botId, is_chat_opened: false,
+    automation_paused_until: '2026-01-01T10:00:00Z', referral_source: 'AD' };
+  const row = { bot_id: botId, contact_id: contactId, type: 'text' };
+  const messages = [
+    { ...row, id: 'inbound', direction: 1, created_at: '2026-12-10T09:00:00-03:00' },
+    { ...row, id: 'reply', direction: 2, status: 3, created_at: '2026-12-10T12:05:00Z' },
+    { ...row, id: 'note', direction: 2, type: 'operator_note', status: 3, created_at: '2026-12-10T12:06:00Z' }
+  ];
+  const fetchImpl = async (url, options) => {
+    assert.equal(options.method ?? 'GET', 'GET');
+    assert.equal(url.origin, 'https://api.sendpulse.com');
+    assert.equal(options.redirect, 'error');
+    return Response.json({ success: true, data: url.pathname.endsWith('/contacts/get') ? contact : messages });
+  };
+  const params = { botId, contactId, apiKey: 'sp_apikey_test', fetchImpl };
+  const facts = await readManuSendPulseFacts(params);
+  assert.equal(facts.humanState, 'unknown');
+  assert.equal(facts.inboundAt, '2026-12-10T12:00:00.000Z');
+  assert.equal(facts.studioReplyAt, '2026-12-10T12:05:00.000Z');
+  assert.equal(facts.referralKind, 'meta_candidate');
+  contact.operator = null;
+  contact.operator_group = null;
+  assert.equal((await readManuSendPulseFacts(params)).humanState, 'clear');
+  contact.operator = { user_id: 'operator' };
+  assert.equal((await readManuSendPulseFacts(params)).humanState, 'open');
+  await assert.rejects(readManuSendPulseFacts({ ...params, botId: 'c'.repeat(24) }), /scope_unverified/);
 });

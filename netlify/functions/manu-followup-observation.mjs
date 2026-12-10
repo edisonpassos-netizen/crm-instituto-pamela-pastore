@@ -66,28 +66,38 @@ export default async function handler(request) {
     }
 
     const decision = evaluateFollowup(event, observed, cutoff);
-    if (!decision) return json(200, { status: 'ignored' });
+    const inboundAt = instant(event.inboundAt);
+    if (!decision && !(event.latestInboundId === event.inboundId && inboundAt >= cutoff && inboundAt <= observed)) {
+      return json(200, { status: 'ignored' });
+    }
 
     const fingerprint = value => createHmac('sha256', fingerprintSecret).update(JSON.stringify(value)).digest('hex');
     const { url, key } = crmDatabaseConfig(process.env);
     const headers = { apikey: key, 'Content-Type': 'application/json' };
     if (!key.startsWith('sb_secret_')) headers.Authorization = `Bearer ${key}`;
-    const response = await fetch(`${url}/rest/v1/rpc/record_manu_followup_observation`, {
-      method: 'POST', headers, signal: AbortSignal.timeout(5000),
-      body: JSON.stringify({
+    const inbound = {
+      p_contact_key: fingerprint([botId, event.contactId]),
+      p_received_at: new Date(inboundAt).toISOString(),
+      p_observed_at: timestamp
+    };
+    const rpcName = decision ? 'record_manu_followup_snapshot' : 'cancel_manu_followup_on_new_inbound';
+    const payload = decision
+      ? {
+        ...inbound,
         p_job_key: fingerprint([botId, event.contactId, event.inboundId, '3h']),
-        p_contact_key: fingerprint([botId, event.contactId]),
-        p_received_at: new Date(decision.received).toISOString(),
-        p_observed_at: timestamp,
+        p_conversation_key: fingerprint([botId, event.contactId, new Date(instant(event.conversationStartedAt)).toISOString()]),
         p_review_at: decision.nextReviewAt === null ? null : new Date(decision.nextReviewAt).toISOString(),
         p_disposition: decision.status,
         p_reason: decision.reason
-      })
+      }
+      : inbound;
+    const response = await fetch(`${url}/rest/v1/rpc/${rpcName}`, {
+      method: 'POST', headers, signal: AbortSignal.timeout(5000), body: JSON.stringify(payload)
     });
     if (!response.ok) return json(503, { error: 'observation_not_confirmed' });
     const applied = await response.json();
     if (typeof applied !== 'boolean') return json(503, { error: 'observation_not_confirmed' });
-    return json(200, { status: applied ? decision.status : 'duplicate_or_stale' });
+    return json(200, { status: decision ? (applied ? decision.status : 'duplicate_or_stale') : 'ignored' });
   } catch {
     return json(503, { error: 'observation_not_confirmed' });
   }
