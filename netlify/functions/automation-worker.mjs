@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { crmDatabaseConfig } from './lib/crm-database.mjs';
 import { resolveWhatsAppOutboundConfig } from './lib/whatsapp-outbound-config.mjs';
 import { resolveFollowUpDueAt, validFollowUpTime } from './lib/followup-schedule.mjs';
+import { sendManuFollowup } from './lib/manu-sendpulse-outbound.mjs';
 
 const DEFAULT_BATCH_SIZE = 10;
 const RETRY_BASE_SECONDS = 60;
@@ -33,7 +34,7 @@ async function dbRequest(path, method = 'POST', body = {}) {
   let parsed;
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
   if (!response.ok) {
-    const error = new Error(`Supabase HTTP ${response.status}: ${parsed?.message || 'falha na requisição'}`);
+    const error = new Error(`Supabase HTTP ${response.status}: ${parsed?.message || 'falha na requisi��o'}`);
     error.status = response.status;
     throw error;
   }
@@ -61,37 +62,37 @@ async function getExperience(job) {
 
 async function verifySatisfactionRequest(job) {
   if (job?.event_type !== 'satisfaction_request' || job?.channel !== 'whatsapp' || job?.source_type !== 'customer_experience') {
-    return { ok: false, reason: 'Evento de satisfação inválido.' };
+    return { ok: false, reason: 'Evento de satisfa��o inv�lido.' };
   }
   const experience = await getExperience(job);
   if (!experience || experience.status !== 'pending_send') {
-    return { ok: false, reason: 'Experiência não está pendente de envio.' };
+    return { ok: false, reason: 'Experi�ncia n�o est� pendente de envio.' };
   }
   const currentPhone = String(experience.recipient_phone || '').replace(/\D/g, '');
   const queuedPhone = String(job?.recipient_phone || '').replace(/\D/g, '');
   if (!currentPhone || currentPhone !== queuedPhone || job?.payload?.customer_opt_in !== true) {
-    return { ok: false, reason: 'Telefone ou consentimento da experiência não corresponde ao registro atual.' };
+    return { ok: false, reason: 'Telefone ou consentimento da experi�ncia n�o corresponde ao registro atual.' };
   }
   return { ok: true, experience };
 }
 
 async function prepareReviewInvitation(job) {
-  if (!isReviewEligible(job)) return { ok: false, reason: 'Evento de avaliação inválido.' };
+  if (!isReviewEligible(job)) return { ok: false, reason: 'Evento de avalia��o inv�lido.' };
   const experience = await getExperience(job);
   if (!experience || experience.status !== 'review_pending') {
-    return { ok: false, reason: 'Experiência não está liberada para convite de avaliação.' };
+    return { ok: false, reason: 'Experi�ncia n�o est� liberada para convite de avalia��o.' };
   }
   const currentPhone = String(experience.recipient_phone || '').replace(/\D/g, '');
   const queuedPhone = String(job?.recipient_phone || '').replace(/\D/g, '');
   if (!currentPhone || currentPhone !== queuedPhone) {
-    return { ok: false, reason: 'Telefone do convite não corresponde à experiência registrada.' };
+    return { ok: false, reason: 'Telefone do convite n�o corresponde � experi�ncia registrada.' };
   }
   const rows = await dbRequest('crm_app_state?id=eq.main&select=data', 'GET');
   const data = Array.isArray(rows) ? rows[0]?.data : null;
   let currentUrl;
   try { currentUrl = new URL(String(data?.settings?.reviewUrl || '').trim()); } catch {}
   if (!currentUrl || currentUrl.protocol !== 'https:') {
-    return { ok: false, reason: 'Link oficial de avaliação do Google não está configurado.' };
+    return { ok: false, reason: 'Link oficial de avalia��o do Google n�o est� configurado.' };
   }
   const firstName = String(experience.first_name || job?.payload?.first_name || 'Cliente').trim().split(/\s+/)[0] || 'Cliente';
   return {
@@ -117,7 +118,7 @@ async function verifyReviewAgainstStoredState(job) {
 function reviewMessage(job) {
   const firstName = String(job.payload?.first_name || '').trim().split(/\s+/)[0] || 'Cliente';
   const link = job.payload?.google_review_url || '';
-  return `Olá, ${firstName}! Se desejar compartilhar sua experiência com o Instituto Pâmela Pastore, este é o nosso link oficial de avaliação: ${link}`;
+  return `Ol�, ${firstName}! Se desejar compartilhar sua experi�ncia com o Instituto P�mela Pastore, este � o nosso link oficial de avalia��o: ${link}`;
 }
 
 function templateComponents(job) {
@@ -167,7 +168,7 @@ async function sendWhatsAppTemplate(job) {
       })
     });
   } catch (cause) {
-    const error = new Error('Resultado de envio indeterminado: a conexão falhou após iniciar a chamada; não repetir automaticamente.');
+    const error = new Error('Resultado de envio indeterminado: a conex�o falhou ap�s iniciar a chamada; n�o repetir automaticamente.');
     error.code = 'DELIVERY_UNKNOWN';
     error.cause = cause;
     throw error;
@@ -180,7 +181,7 @@ async function sendWhatsAppTemplate(job) {
   }
   const providerMessageId = String(body?.messages?.[0]?.id || '').trim();
   if (!providerMessageId) {
-    const error = new Error('Resultado de envio indeterminado: a API respondeu com sucesso sem identificador da mensagem; não repetir automaticamente.');
+    const error = new Error('Resultado de envio indeterminado: a API respondeu com sucesso sem identificador da mensagem; n�o repetir automaticamente.');
     error.code = 'DELIVERY_UNKNOWN';
     throw error;
   }
@@ -218,19 +219,19 @@ async function completeExperienceSend(job, providerMessageId) {
       p_kind: job.event_type
     });
   } catch (cause) {
-    const error = new Error('Mensagem aceita pelo WhatsApp, mas a confirmação interna falhou; não repetir automaticamente.');
+    const error = new Error('Mensagem aceita pelo WhatsApp, mas a confirma��o interna falhou; n�o repetir automaticamente.');
     error.code = 'DELIVERY_UNKNOWN';
     error.cause = cause;
     throw error;
   }
   if (result?.conflict) {
-    const error = new Error('Mensagem aceita pelo WhatsApp, mas o estado interno mudou; não repetir automaticamente.');
+    const error = new Error('Mensagem aceita pelo WhatsApp, mas o estado interno mudou; n�o repetir automaticamente.');
     error.code = 'DELIVERY_UNKNOWN';
     throw error;
   }
   if (result?.attemptLogged !== true) {
     try {
-      await logAttempt(job, 'succeeded', 'Aceito pela API oficial do WhatsApp e conciliado com a experiência.', providerMessageId);
+      await logAttempt(job, 'succeeded', 'Aceito pela API oficial do WhatsApp e conciliado com a experi�ncia.', providerMessageId);
     } catch (logError) {
       console.error('automation attempt log failed after finalized experience send:', logError?.message || 'unknown');
     }
@@ -240,13 +241,13 @@ async function completeExperienceSend(job, providerMessageId) {
 async function handleServiceRecovery(job) {
   const result = await dbRequest('rpc/prepare_customer_experience_recovery', 'POST', { p_queue_id: job.id });
   if (result?.conflict) {
-    const detail = 'Recuperação não corresponde mais ao estado atual da experiência.';
+    const detail = 'Recupera��o n�o corresponde mais ao estado atual da experi�ncia.';
     await logAttempt(job, 'skipped', detail);
     await updateJob(job, { status: 'cancelled', locked_at: null, last_error: detail });
     return;
   }
   try {
-    await logAttempt(job, 'succeeded', 'Caso de experiência encaminhado para atendimento humano da recepção.');
+    await logAttempt(job, 'succeeded', 'Caso de experi�ncia encaminhado para atendimento humano da recep��o.');
   } catch (logError) {
     console.error('service recovery attempt log failed:', logError?.message || 'unknown');
   }
@@ -258,20 +259,20 @@ async function handleLeadFollowUp(job) {
   const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
   const exists = tasks.some(task => String(task?.id || '') === String(job.source_id));
   if (!exists) {
-    const detail = 'Follow-up não encontrado no estado persistido do CRM; verificar sincronização.';
+    const detail = 'Follow-up n�o encontrado no estado persistido do CRM; verificar sincroniza��o.';
     await logAttempt(job, 'failed', detail);
     await updateJob(job, { status: 'dead_letter', locked_at: null, last_error: detail });
     return;
   }
   const task = tasks.find(item => String(item?.id || '') === String(job.source_id));
   if (!task) {
-    const detail = 'Follow-up não encontrado no estado persistido do CRM; verificar sincronização.';
+    const detail = 'Follow-up n�o encontrado no estado persistido do CRM; verificar sincroniza��o.';
     await logAttempt(job, 'failed', detail);
     await updateJob(job, { status: 'dead_letter', locked_at: null, last_error: detail });
     return;
   }
   if (task.done === true) {
-    const detail = 'Follow-up já concluído no CRM; nenhuma ação adicional necessária.';
+    const detail = 'Follow-up j� conclu�do no CRM; nenhuma a��o adicional necess�ria.';
     await logAttempt(job, 'skipped', detail);
     await updateJob(job, { status: 'cancelled', locked_at: null, last_error: detail });
     return;
@@ -279,7 +280,7 @@ async function handleLeadFollowUp(job) {
   const taskDate = String(task.date || '').trim();
   const taskTime = String(task.time || '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(taskDate) || !validFollowUpTime(taskTime)) {
-    const detail = 'Data ou horário do follow-up ausente ou inválido; corrigir a tarefa no CRM.';
+    const detail = 'Data ou hor�rio do follow-up ausente ou inv�lido; corrigir a tarefa no CRM.';
     await logAttempt(job, 'failed', detail);
     await updateJob(job, { status: 'dead_letter', locked_at: null, last_error: detail });
     return;
@@ -288,7 +289,7 @@ async function handleLeadFollowUp(job) {
   try {
     dueAt = resolveFollowUpDueAt(task, process.env);
   } catch {
-    const detail = 'Data, horário ou fuso do follow-up inválido; corrigir a tarefa ou a configuração do CRM.';
+    const detail = 'Data, hor�rio ou fuso do follow-up inv�lido; corrigir a tarefa ou a configura��o do CRM.';
     await logAttempt(job, 'failed', detail);
     await updateJob(job, { status: 'dead_letter', locked_at: null, last_error: detail });
     return;
@@ -297,21 +298,21 @@ async function handleLeadFollowUp(job) {
     ? data.leads.find(item => String(item?.id || '') === String(task.leadId || ''))
     : null;
   if (!lead) {
-    const detail = 'Lead associado ao follow-up não encontrado no CRM.';
+    const detail = 'Lead associado ao follow-up n�o encontrado no CRM.';
     await logAttempt(job, 'failed', detail);
     await updateJob(job, { status: 'dead_letter', locked_at: null, last_error: detail });
     return;
   }
   const phone = String(lead.phone || '').replace(/\D/g, '');
   if (phone.length < 10 || phone.length > 15) {
-    const detail = 'Telefone do lead ausente ou inválido; follow-up requer ação manual após corrigir o cadastro.';
+    const detail = 'Telefone do lead ausente ou inv�lido; follow-up requer a��o manual ap�s corrigir o cadastro.';
     await logAttempt(job, 'failed', detail);
     await updateJob(job, { status: 'dead_letter', locked_at: null, last_error: detail });
     return;
   }
   if (dueAt.getTime() > Date.now()) {
     const detail = taskTime
-      ? 'Follow-up validado e reagendado para a data e horário cadastrados no CRM.'
+      ? 'Follow-up validado e reagendado para a data e hor�rio cadastrados no CRM.'
       : 'Follow-up validado e reagendado para a data cadastrada no CRM.';
     await logAttempt(job, 'succeeded', detail);
     await updateJob(job, {
@@ -352,6 +353,15 @@ async function handleLeadFollowUp(job) {
 }
 
 async function processJob(job) {
+  const useManuSendPulse = job.payload?.delivery_provider === 'sendpulse_manu_4292';
+  let acceptedBySendPulse = false;
+  async function dispatch(sendJob) {
+    if (!useManuSendPulse) return sendWhatsAppTemplate(sendJob);
+    const messageId = await sendManuFollowup(sendJob);
+    acceptedBySendPulse = true;
+    return messageId;
+  }
+
   try {
     if (job.channel === 'internal') {
       if (job.event_type === 'service_recovery_required' && job.source_type === 'customer_experience') {
@@ -362,7 +372,7 @@ async function processJob(job) {
         await handleLeadFollowUp(job);
         return;
       }
-      const detail = 'Evento interno ainda não possui um reconciliador implementado.';
+      const detail = 'Evento interno ainda n�o possui um reconciliador implementado.';
       await logAttempt(job, 'failed', detail);
       await updateJob(job, { status: 'dead_letter', locked_at: null, last_error: detail });
       return;
@@ -375,7 +385,7 @@ async function processJob(job) {
         await updateJob(job, { status: 'cancelled', locked_at: null, last_error: verification.reason });
         return;
       }
-      const providerMessageId = await sendWhatsAppTemplate(job);
+      const providerMessageId = await dispatch(job);
       await completeExperienceSend(job, providerMessageId);
       return;
     }
@@ -387,20 +397,26 @@ async function processJob(job) {
         await updateJob(job, { status: 'cancelled', locked_at: null, last_error: verification.reason });
         return;
       }
-      const providerMessageId = await sendWhatsAppTemplate(verification.sendJob);
+      const providerMessageId = await dispatch(verification.sendJob);
       await completeExperienceSend(job, providerMessageId);
       return;
     }
 
-    const providerMessageId = await sendWhatsAppTemplate(job);
-    await logAttempt(job, 'succeeded', 'Aceito pela API oficial do WhatsApp.', providerMessageId);
+    const providerMessageId = await dispatch(job);
+    const provider = useManuSendPulse ? 'SendPulse' : 'API oficial do WhatsApp';
+    await logAttempt(job, 'succeeded', `Aceito pelo provedor: ${provider}.`, providerMessageId);
     await updateJob(job, {
       status: 'sent', locked_at: null, provider_message_id: providerMessageId,
       completed_at: new Date().toISOString(), last_error: null
     });
   } catch (error) {
     const message = String(error?.message || 'Falha desconhecida').slice(0, MAX_ERROR_LENGTH);
-    const ambiguous = error?.code === 'DELIVERY_UNKNOWN';
+    const ambiguous = acceptedBySendPulse || error?.code === 'DELIVERY_UNKNOWN';
+    if (error?.code === 'MANU_SEND_BLOCKED') {
+      await updateJob(job, { status: 'cancelled', locked_at: null, last_error: message });
+      await logAttempt(job, 'skipped', message);
+      return;
+    }
     const terminal = job.attempts >= job.max_attempts;
     const nextStatus = ambiguous ? 'delivery_unknown' : terminal ? 'dead_letter' : 'retry';
     const nextAt = new Date(Date.now() + retryDelaySeconds(job.attempts) * 1000).toISOString();
