@@ -48,6 +48,17 @@ function metaAdEvidence(message) {
   return referral.source_id;
 }
 
+function outboundProviderId(message) {
+  for (const candidate of [
+    message?.channel_data?.message_id,
+    message?.channel_data?.message?.id
+  ]) {
+    if (typeof candidate === 'string' && /^[A-Za-z0-9._~:/+=-]{1,255}$/.test(candidate)) return candidate;
+    if (Number.isSafeInteger(candidate) && candidate > 0) return String(candidate);
+  }
+  return null;
+}
+
 function normalize(event, botId, fingerprint) {
   const contactId = event?.contact?.id;
   const kind = event?.title;
@@ -55,10 +66,14 @@ function normalize(event, botId, fingerprint) {
       !idPattern.test(contactId ?? '') || !kinds.has(kind)) return null;
   const isMessage = kind === 'incoming_message' || kind === 'outgoing_message';
   const message = event.info?.message;
-  const occurredAt = eventDate(message?.channel_data?.message?.timestamp ?? event.date);
+  const isOutbound = kind === 'outgoing_message';
+  const reportedAt = eventDate(message?.channel_data?.message?.timestamp ?? event.date);
+  const occurredAt = isOutbound && !Number.isFinite(reportedAt) ? eventDate(event.date) : reportedAt;
   if (!Number.isFinite(occurredAt) || occurredAt > Date.now()) return null;
-  const sourceId = isMessage ? message?.id : String(occurredAt);
-  if (typeof sourceId !== 'string' || !sourceId || sourceId.length > 255) return null;
+  const originalId = isMessage ? message?.id : String(occurredAt);
+  const sourceId = typeof originalId === 'string' && originalId && originalId.length <= 255
+    ? originalId : isOutbound ? outboundProviderId(message) : null;
+  if (!sourceId) return null;
   return {
     event_key: fingerprint([botId, contactId, kind, sourceId]),
     contact_id: contactId,
@@ -85,6 +100,16 @@ export default async function handler(request) {
   const fingerprint = value =>
     createHmac('sha256', fingerprintSecret).update(JSON.stringify(value)).digest('hex');
   const events = incoming.map(event => normalize(event, botId, fingerprint)).filter(Boolean);
+  const outboundReceived = incoming.filter(event =>
+    event?.title === 'outgoing_message' && event?.service === 'whatsapp' && event?.bot?.id === botId
+  ).length;
+  if (outboundReceived) {
+    console.info(JSON.stringify({
+      code: 'manu_outbound_ingest',
+      received: outboundReceived,
+      accepted: events.filter(event => event.event_type === 'outgoing_message').length
+    }));
+  }
   if (!events.length) return json(200, { received: incoming.length, recorded: 0 });
   try {
     const { url, key } = crmDatabaseConfig(process.env);
