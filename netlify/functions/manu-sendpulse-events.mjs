@@ -48,6 +48,29 @@ function metaAdEvidence(message) {
   return referral.source_id;
 }
 
+function summarizeInboundReferral(events, botId) {
+  const summary = { received: 0, nested: 0, channel: 0, message: 0, info: 0, contact: 0,
+    nestedAd: 0, nestedStringId: 0, nestedNumericId: 0, nestedClickPresent: 0, acceptedReferral: 0 };
+  for (const event of events) {
+    if (event?.title !== 'incoming_message' || event?.service !== 'whatsapp' || event.bot?.id !== botId) continue;
+    const info = event.info;
+    const message = info?.message;
+    const nested = message?.channel_data?.message?.referral;
+    summary.received++;
+    if (nested && typeof nested === 'object') summary.nested++;
+    if (message?.channel_data?.referral && typeof message.channel_data.referral === 'object') summary.channel++;
+    if (message?.referral && typeof message.referral === 'object') summary.message++;
+    if (info?.referral && typeof info.referral === 'object') summary.info++;
+    if (event.contact?.referral && typeof event.contact.referral === 'object') summary.contact++;
+    if (nested?.source_type === 'ad') summary.nestedAd++;
+    if (typeof nested?.source_id === 'string') summary.nestedStringId++;
+    if (typeof nested?.source_id === 'number') summary.nestedNumericId++;
+    if (typeof nested?.ctwa_clid === 'string' && nested.ctwa_clid.length > 0) summary.nestedClickPresent++;
+    if (metaAdEvidence(message)) summary.acceptedReferral++;
+  }
+  return summary;
+}
+
 function outboundProviderId(message) {
   for (const candidate of [
     message?.channel_data?.message_id,
@@ -100,6 +123,10 @@ export default async function handler(request) {
   const fingerprint = value =>
     createHmac('sha256', fingerprintSecret).update(JSON.stringify(value)).digest('hex');
   const events = incoming.map(event => normalize(event, botId, fingerprint)).filter(Boolean);
+  const referralSummary = summarizeInboundReferral(incoming, botId);
+  if (referralSummary.received) {
+    console.info(JSON.stringify({ code: 'manu_inbound_referral_shape', ...referralSummary }));
+  }
   const outboundReceived = incoming.filter(event =>
     event?.title === 'outgoing_message' && event?.service === 'whatsapp' && event?.bot?.id === botId
   ).length;
