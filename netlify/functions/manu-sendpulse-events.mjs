@@ -34,6 +34,20 @@ function eventDate(value) {
   return String(value).length === 10 ? Number(value) * 1000 : Number(value);
 }
 
+// Read only provider metadata on the inbound event. Do not trust message text,
+// an AD label on the contact, or a reply-to an earlier ad. Do not store the
+// click identifier, URLs, or any message contents. This is evidence capture
+// only: it never implies opt-in, an owned ad, or eligibility to send.
+function metaAdEvidence(message) {
+  const referral = message?.channel_data?.message?.referral;
+  if (referral?.source_type !== 'ad' ||
+      typeof referral.source_id !== 'string' ||
+      !/^\d{8,30}$/.test(referral.source_id) ||
+      typeof referral.ctwa_clid !== 'string' ||
+      !/^[A-Za-z0-9_+\/=-]{8,512}$/.test(referral.ctwa_clid)) return null;
+  return referral.source_id;
+}
+
 function normalize(event, botId, fingerprint) {
   const contactId = event?.contact?.id;
   const kind = event?.title;
@@ -50,6 +64,7 @@ function normalize(event, botId, fingerprint) {
     contact_id: contactId,
     contact_key: fingerprint([botId, contactId]),
     event_type: kind,
+    meta_ad_id: kind === 'incoming_message' ? metaAdEvidence(message) : null,
     occurred_at: new Date(occurredAt).toISOString()
   };
 }
